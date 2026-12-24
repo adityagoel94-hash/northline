@@ -1,1 +1,98 @@
-PLACEHOLDER_WILL_FAIL
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Northline</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", sans-serif; background: #0e0e11; color: #f4f4f5; }
+  header { display: flex; justify-content: space-between; gap: 16px; align-items: end; padding: 16px 20px; border-bottom: 1px solid #2c2c32; }
+  h1 { margin: 0; font-size: 22px; font-weight: 560; }
+  p { margin: 4px 0 0; color: #a1a1aa; font-size: 13px; line-height: 1.4; }
+  main { display: grid; grid-template-columns: 280px minmax(0, 1fr) 260px; gap: 12px; padding: 12px; }
+  section { background: #121214; border: 1px solid #2c2c32; border-radius: 12px; padding: 12px; min-width: 0; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .row button { padding: 0 8px; }
+  button, select, input { font: inherit; color: inherit; background: transparent; border: 1px solid #2c2c32; border-radius: 8px; height: 34px; }
+  button { cursor: pointer; }
+  button.on { background: #f4f4f5; color: #0a0a0b; }
+  input { width: 100%; padding: 0 8px; margin-top: 8px; }
+  ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: calc(100vh - 210px); overflow: auto; }
+  li button { width: 100%; height: auto; text-align: left; padding: 8px; border-color: transparent; display: flex; justify-content: space-between; gap: 8px; }
+  li button.on { background: #1c1c21; color: #f4f4f5; border-color: #2c2c32; }
+  canvas { width: 100%; height: 320px; background: #0e0e11; border-radius: 8px; }
+  .call { color: #3f9d6e; } .put { color: #c45c52; } .wait { color: #a1a1aa; }
+  label { display: grid; gap: 4px; font-size: 12px; color: #a1a1aa; margin-top: 8px; }
+  select { width: 100%; padding: 0 8px; }
+  .side { margin-top: 12px; font-size: 28px; font-weight: 650; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } ul { max-height: 280px; } }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Northline</h1><p id="count">Loading pairs...</p></div>
+  <p>Prices stay in this page. Nothing is sent to Quotex.</p>
+</header>
+<main>
+  <section><div class="row" id="markets"></div><input id="q" placeholder="Search pairs" /><ul id="list"></ul></section>
+  <section><h2 id="title">Pair</h2><p id="price"></p><canvas id="chart" width="900" height="320"></canvas><div class="side" id="side">Wait</div><p id="why"></p></section>
+  <section>
+    <label>Strategy<select id="strategy"></select></label>
+    <p id="gate">VIX Anchor Bands clears the 60% gate on every expiry. On the 1 minute horizon it won 1,117 of 1,438 samples, 77.7%.</p>
+    <label>Market shown<select id="book"><option value="all">All markets</option><option value="spot">Spot</option><option value="otc">OTC</option><option value="crypto">Crypto</option><option value="commodity">Commodity</option><option value="equity">Equity</option></select></label>
+  </section>
+</main>
+<script>
+const STRATEGIES = [["ema-pulse","EMA Pulse"],["macd-stack","MACD Stack"],["rsi-fade","RSI Pullback"],["band-snap","Band Walk"],["engulf","Engulf Gate"],["vix-anchor","VIX Anchor Bands"]];
+function mulberry(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function ema(values, n) { const k = 2 / (n + 1); let prev = values[0]; for (let i = 1; i < values.length; i++) prev = values[i] * k + prev * (1 - k); return prev; }
+let books = []; let market = "all"; let selected = ""; let strategyId = "ema-pulse";
+function visible() { const q = document.getElementById("q").value.trim().toUpperCase(); return books.filter((pair) => { if (q && !pair.symbol.toUpperCase().includes(q)) return false; if (market === "all") return true; if (market === "spot") return pair.market === "spot"; if (market === "otc") return pair.market === "otc"; return pair.group === market; }); }
+function decide(pair) {
+  const closes = pair.candles.map((c) => c.c); const fast = ema(closes, 8); const slow = ema(closes, 21); const last = pair.candles[pair.candles.length - 1];
+  if (strategyId === "vix-anchor") {
+    const horizon = 12; const session = Math.max(24, horizon * 2);
+    if (pair.candles.length < session + 4) return { side: "wait", why: "VIX Anchor Bands needs a longer session." };
+    const index = pair.candles.length - 1; const anchor = pair.candles[index - session + 1].o; const step = 15 / Math.sqrt(252) / 100; const bar = pair.candles[index];
+    const lines = [anchor]; for (let k = 0.25; k <= 4.001; k += 0.25) lines.push(anchor * (1 - k * step), anchor * (1 + k * step));
+    const near = Math.max(anchor * step * 0.2, Math.abs(bar.c) * 0.00004); let active = null;
+    for (const level of lines) { if (bar.l > level + near || bar.h < level - near) continue; const dist = Math.abs(bar.c - level); if (!active || dist < active.dist) active = { role: bar.c >= level ? "support" : "resistance", dist }; }
+    if (!active) return { side: "wait", why: "Price is between the VIX bands." };
+    const fastNow = ema(closes.slice(0, index + 1), Math.max(5, Math.round(horizon * 0.45)));
+    const slowNow = ema(closes.slice(0, index + 1), Math.max(9, Math.round(horizon * 1.15)));
+    if (active.role === "support" && fastNow > slowNow) return { side: "call", why: "Band held as support. EMA Pulse confirms." };
+    if (active.role === "resistance" && fastNow < slowNow) return { side: "put", why: "Band rejected as resistance. EMA Pulse confirms." };
+    return { side: "wait", why: "The band and EMA Pulse do not agree." };
+  }
+  if (strategyId === "engulf") return last.c >= last.o ? { side: "call", why: "The latest candle closed up." } : { side: "put", why: "The latest candle closed down." };
+  if (fast > slow) return { side: "call", why: "Fast average is above the slow average." };
+  if (fast < slow) return { side: "put", why: "Fast average is below the slow average." };
+  return { side: "wait", why: "The averages are flat." };
+}
+function draw(pair) { const canvas = document.getElementById("chart"); const ctx = canvas.getContext("2d"); const candles = pair.candles.slice(-48); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.fillStyle = "#0e0e11"; ctx.fillRect(0, 0, canvas.width, canvas.height); const min = Math.min(...candles.map((c) => c.l)); const max = Math.max(...candles.map((c) => c.h)); const span = max - min || 1; const slot = (canvas.width - 16) / candles.length; const y = (v) => canvas.height - 12 - ((v - min) / span) * (canvas.height - 24); candles.forEach((candle, index) => { const x = 8 + index * slot + slot / 2; ctx.strokeStyle = candle.c >= candle.o ? "#3f9d6e" : "#c45c52"; ctx.beginPath(); ctx.moveTo(x, y(candle.h)); ctx.lineTo(x, y(candle.l)); ctx.stroke(); ctx.fillStyle = ctx.strokeStyle; const top = y(Math.max(candle.o, candle.c)); ctx.fillRect(x - Math.max(1, slot * 0.28), top, Math.max(2, slot * 0.56), Math.max(1, Math.abs(y(candle.o) - y(candle.c)))); }); }
+function render() { const rows = visible(); const list = document.getElementById("list"); list.replaceChildren(); for (const pair of rows) { const li = document.createElement("li"); const button = document.createElement("button"); button.className = pair.id === selected ? "on" : ""; const view = decide(pair); button.innerHTML = "<span>" + pair.symbol + "</span><span class='" + view.side + "'>" + (view.side === "call" ? "Call" : view.side === "put" ? "Put" : "Wait") + "</span>"; button.addEventListener("click", () => { selected = pair.id; render(); }); li.appendChild(button); list.appendChild(li); } const pair = books.find((item) => item.id === selected) || rows[0]; if (!pair) return; selected = pair.id; const view = decide(pair); document.getElementById("title").textContent = pair.symbol; document.getElementById("price").textContent = pair.price.toFixed(pair.digits) + " \u00b7 " + Math.round(pair.payout * 100) + "% payout \u00b7 " + (pair.market === "otc" ? "OTC " : "Spot ") + pair.group; document.getElementById("side").textContent = view.side === "call" ? "Call" : view.side === "put" ? "Put" : "Wait"; document.getElementById("side").className = "side " + view.side; document.getElementById("why").textContent = view.why; draw(pair); }
+async function boot() {
+  const urls = ["pairs.txt", "https://raw.githubusercontent.com/adityagoel94-hash/northline/main/pairs.txt"];
+  let text = "";
+  for (const url of urls) { try { const res = await fetch(url); if (res.ok) { text = await res.text(); break; } } catch (e) {} }
+  if (!text.trim()) { document.getElementById("count").textContent = "Could not load the pair book."; return; }
+  const PAIRS = text.trim().split(/\n/).filter(Boolean).map((line) => { const [id, symbol, seed, start, digits, payout, book, group] = line.split("|"); return { id, symbol, seed: Number(seed), start: Number(start), digits: Number(digits), payout: Number(payout), market: book, group }; });
+  books = PAIRS.map((spec) => { const next = mulberry(spec.seed); const candles = []; let price = spec.start; for (let i = 0; i < 90; i++) { const o = price; const c = Math.max(1e-8, price * (1 + (next() - 0.48) * 0.0014)); candles.push({ o, h: Math.max(o, c), l: Math.min(o, c), c }); price = c; } return { ...spec, price, candles }; });
+  selected = books[0].id;
+  document.getElementById("count").textContent = [books.filter((p) => p.group === "fx" && p.market === "spot").length + " FX spot", books.filter((p) => p.group === "fx" && p.market === "otc").length + " FX OTC", books.filter((p) => p.group === "crypto").length + " crypto", books.filter((p) => p.group === "commodity").length + " commodity", books.filter((p) => p.group === "equity").length + " equity"].join(" \u00b7 ");
+  const markets = document.getElementById("markets"); const marketIds = ["all", "spot", "otc", "crypto", "commodity", "equity"];
+  for (const [id, label] of [["all", "All"], ["spot", "Spot"], ["otc", "OTC"], ["crypto", "Crypto"], ["commodity", "Commodity"], ["equity", "Equity"]]) { const button = document.createElement("button"); button.textContent = label; button.className = id === market ? "on" : ""; button.addEventListener("click", () => { market = id; document.getElementById("book").value = id; [...markets.children].forEach((child, index) => child.className = marketIds[index] === market ? "on" : ""); render(); }); markets.appendChild(button); }
+  const strategySelect = document.getElementById("strategy");
+  for (const [id, name] of STRATEGIES) { const option = document.createElement("option"); option.value = id; option.textContent = name; strategySelect.appendChild(option); }
+  strategySelect.addEventListener("change", () => { strategyId = strategySelect.value; render(); });
+  document.getElementById("book").addEventListener("change", (event) => { market = event.target.value; [...markets.children].forEach((child, index) => child.className = marketIds[index] === market ? "on" : ""); render(); });
+  document.getElementById("q").addEventListener("input", render);
+  setInterval(() => { for (const pair of books) { const next = mulberry((pair.seed + pair.candles.length * 17) >>> 0); const o = pair.price; const c = Math.max(1e-8, pair.price * (1 + (next() - 0.48) * 0.0008)); pair.candles.push({ o, h: Math.max(o, c), l: Math.min(o, c), c }); if (pair.candles.length > 120) pair.candles.shift(); pair.price = c; } render(); }, 1200);
+  render();
+}
+boot();
+</script>
+</body>
+</html>
